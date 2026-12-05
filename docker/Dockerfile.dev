@@ -1,0 +1,23 @@
+FROM node:24-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    openssl \
+    git \
+    procps \
+  && rm -rf /var/lib/apt/lists/*
+
+RUN npm install -g pnpm@11.9.0
+
+ENV PNPM_HOME="/pnpm"
+ENV PATH="$PNPM_HOME:$PATH"
+ENV pnpm_config_store_dir="/pnpm/store"
+ENV pnpm_config_package_import_method="copy"
+ENV NX_DAEMON=false
+ENV NX_WORKSPACE_ROOT_PATH="/app"
+ENV NX_WORKSPACE_ROOT_PATH="/app"
+
+WORKDIR /app
+
+CMD ["sleep", "infinity"]

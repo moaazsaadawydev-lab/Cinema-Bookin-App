@@ -1,0 +1,17 @@
+{
+  "name": "module-catalog",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/modules/catalog/src",
+  "projectType": "library",
+  "tags": ["type:module"],
+  "targets": {
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": { "command": "eslint libs/modules/catalog" }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": { "command": "tsc -p libs/modules/catalog/tsconfig.lib.json --noEmit" }
+    }
+  }
+}

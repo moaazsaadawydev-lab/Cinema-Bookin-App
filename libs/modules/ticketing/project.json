@@ -1,0 +1,17 @@
+{
+  "name": "module-ticketing",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/modules/ticketing/src",
+  "projectType": "library",
+  "tags": ["type:module"],
+  "targets": {
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": { "command": "eslint libs/modules/ticketing" }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": { "command": "tsc -p libs/modules/ticketing/tsconfig.lib.json --noEmit" }
+    }
+  }
+}

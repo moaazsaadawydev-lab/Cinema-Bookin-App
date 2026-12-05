@@ -1,0 +1,7 @@
+@import "tailwindcss";
+@source "../../../../libs/shared/ui/src";
+
+body {
+  background-color: #020617;
+  color: #f8fafc;
+}

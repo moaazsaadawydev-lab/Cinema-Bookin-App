@@ -1,0 +1,17 @@
+{
+  "name": "module-showtimes",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/modules/showtimes/src",
+  "projectType": "library",
+  "tags": ["type:module"],
+  "targets": {
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": { "command": "eslint libs/modules/showtimes" }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": { "command": "tsc -p libs/modules/showtimes/tsconfig.lib.json --noEmit" }
+    }
+  }
+}

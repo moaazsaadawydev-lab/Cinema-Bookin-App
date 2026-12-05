@@ -1,0 +1,19 @@
+{
+  "name": "messaging",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/infrastructure/messaging/src",
+  "projectType": "library",
+  "tags": ["type:infra"],
+  "targets": {
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": { "command": "eslint libs/infrastructure/messaging" }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tsc -p libs/infrastructure/messaging/tsconfig.lib.json --noEmit"
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "module-notifications",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/modules/notifications/src",
+  "projectType": "library",
+  "tags": ["type:module"],
+  "targets": {
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": { "command": "eslint libs/modules/notifications" }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": { "command": "tsc -p libs/modules/notifications/tsconfig.lib.json --noEmit" }
+    }
+  }
+}

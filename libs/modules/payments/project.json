@@ -1,0 +1,17 @@
+{
+  "name": "module-payments",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "libs/modules/payments/src",
+  "projectType": "library",
+  "tags": ["type:module"],
+  "targets": {
+    "lint": {
+      "executor": "nx:run-commands",
+      "options": { "command": "eslint libs/modules/payments" }
+    },
+    "typecheck": {
+      "executor": "nx:run-commands",
+      "options": { "command": "tsc -p libs/modules/payments/tsconfig.lib.json --noEmit" }
+    }
+  }
+}

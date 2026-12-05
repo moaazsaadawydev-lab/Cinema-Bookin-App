@@ -1,0 +1,17 @@
+{
+  "name": "Cinema Monorepo (Docker Dev)",
+  "dockerComposeFile": ["../docker-compose.yml"],
+  "service": "tools",
+  "workspaceFolder": "/app",
+  "shutdownAction": "none",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode",
+        "bradlc.vscode-tailwindcss",
+        "nrwl.angular-console"
+      ]
+    }
+  }
+}

@@ -1,0 +1,22 @@
+# Dependencies & build artifacts
+node_modules/
+dist/
+coverage/
+tmp/
+out-tsc/
+.nx/
+**/.next/
+
+# Environment files
+.env
+.env.local
+.env.*.local
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
+
+Logs
+.pnpm-store
+.vscode
