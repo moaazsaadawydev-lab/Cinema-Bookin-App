@@ -9,9 +9,9 @@ A full-stack movie ticket booking platform built with an **Nx Monorepo (`pnpm`)*
 - **Frontend:** Next.js 16 (App Router), React 19, Tailwind CSS v4, Socket.IO Client
 - **Backend:** NestJS 12 (HTTP API + Socket.IO Gateway + Background Worker), Swagger/OpenAPI
 - **Database & Cache:** PostgreSQL 16 (Prisma), Redis 7
-- **Messaging & Storage:** RabbitMQ 3, MinIO (S3-compatible object storage)
+- **Messaging & Storage:** RabbitMQ 3, MinIO (S3-compatible object storage), ClamAV (antivirus scanning), `sharp` (image processing)
 - **Monorepo & Quality:** Nx 24, pnpm 11, TypeScript, ESLint (`@nx/enforce-module-boundaries`), Jest
-- **Containers:** Docker & Docker Compose (WSL-friendly, container-only `node_modules`)
+- **Containers:** Docker & Docker Compose (WSL-friendly, `.dockerignore` + Linux `node_modules` volume)
 
 ---
 
@@ -22,7 +22,7 @@ This project uses a **Modular Monolith** architecture:
 - **`apps/api`** — NestJS HTTP server + Socket.IO gateway for live seat updates.
 - **`apps/worker`** — NestJS background worker for RabbitMQ jobs, outbox events, QR ticket generation, and cleaning up expired seat holds.
 - **`apps/web`** — Next.js frontend serving Customer, Staff, and Admin views.
-- **`libs/modules/*`** — Self-contained business domains (`auth`, `catalog`, `venues`, `showtimes`, `reservations`, `payments`, `ticketing`, `notifications`). Both `api` and `worker` share these modules without network overhead.
+- **`libs/modules/*`** — Self-contained business domains (`auth`, `catalog`, `venues`, `showtimes`, `reservations`, `payments`, `ticketing`, `notifications`, `media`). Both `api` and `worker` share these modules without network overhead.
 - **`libs/infrastructure/*`** — Shared technical adapters (`database`, `cache`, `messaging`, `storage`).
 - **`libs/shared/*`** — Pure TypeScript contracts, env validation, and UI components (`contracts`, `config`, `ui`).
 
@@ -59,10 +59,11 @@ Cinema/
 │           ├── features/          # Feature UI, hooks, and API calls
 │           └── lib/               # API client, Socket.IO client, auth helpers
 ├── libs/
-│   ├── modules/                   # auth, catalog, venues, showtimes, reservations, payments, ticketing, notifications
+│   ├── modules/                   # auth, catalog, venues, showtimes, reservations, payments, ticketing, notifications, media
 │   ├── infrastructure/            # database, cache, messaging, storage
 │   └── shared/                    # contracts, config, ui
-├── docker-compose.yml             # Local dev stack (Postgres, Redis, RabbitMQ, MinIO, api, worker, web)
+├── docker-compose.yml             # Local dev stack (Postgres, Redis, RabbitMQ, MinIO, ClamAV, api, worker, web)
+├── .dockerignore                  # Keeps host node_modules/dist/.next out of Docker build context
 ├── .env.example                   # Environment variable template
 ├── nx.json
 ├── pnpm-workspace.yaml
@@ -76,11 +77,159 @@ Cinema/
 ## Build Roadmap
 
 - **Part 1 (Done):** Nx monorepo structure, Docker dev/prod setup, NestJS `api` & `worker` skeletons, Next.js App Router structure, shared contracts & UI, and ESLint module boundaries.
-- **Part 2 (Next):** Connect PostgreSQL (Prisma schema + anti-double-booking unique index), Redis, RabbitMQ, and MinIO.
+- **Part 1.5 — Media Service (Done):** MinIO `StorageService` (dual-client presigned URLs, safe download headers), `sharp` image editing (crop, rotate, circular `400×400` avatar mask, WebP/JPEG compression), standard presets enum (`media-presets.enum.ts`), magic-byte checks, pixel-bomb limits, and ClamAV antivirus container.
+- **Part 2 (Next):** Connect PostgreSQL (Prisma schema + anti-double-booking unique index), Redis, and RabbitMQ.
 - **Part 3:** Auth & RBAC (`CUSTOMER`, `STAFF`, `ADMIN`), Movie Catalog, Cinemas/Halls seat layout builder, and Showtimes.
 - **Part 4:** Concurrency-safe seat holds (10-minute timer), live Socket.IO seat map, and Sandbox checkout.
 - **Part 5:** RabbitMQ Transactional Outbox, QR ticket generation to MinIO, and Staff QR check-in.
 - **Part 6:** Full Next.js frontend integration and end-to-end testing.
+
+---
+
+## Media Service (`libs/modules/media` + `libs/infrastructure/storage`)
+
+Direct-to-MinIO uploads using presigned URLs, followed by server-side security scanning and image editing:
+
+1. **Standard Image Presets (`libs/shared/contracts/src/lib/media-presets.enum.ts`):**
+   - `AVATAR`: `400×400` (`1:1`, circular alpha mask in `webp`, max 5 MB)
+   - `POSTER`: `800×1200` (`2:3`, `webp`, max 10 MB)
+   - `BANNER`: `1920×1080` (`16:9`, `webp`, max 15 MB)
+   - `THUMBNAIL`: `600×400` (`3:2`, `webp`, max 5 MB)
+   - `TRAILER`: `video/mp4` / `video/webm` (max 200 MB)
+2. **Security Protections:**
+   - **Magic-byte validation** (`media-security.util.ts`) inspects actual file headers (JPEG, PNG, WebP, MP4, WebM) instead of trusting MIME headers.
+   - **ClamAV antivirus scan** (`clamav` container on port `3310` via `zINSTREAM`) scans uploaded raw files before publishing.
+   - **Pixel-bomb limit** (`limitInputPixels: 25_000_000` in `sharp`) and metadata stripping.
+   - **Safe MinIO headers** (`ContentDisposition`, `x-content-type-options: nosniff`, and private `raw/` prefix).
+3. **Endpoints (`/api/media`):**
+   - `POST /api/media/presign` — generate a 5-minute MinIO presigned PUT URL (`raw/<purpose>/<uuid>.<ext>`)
+   - `POST /api/media/process` — scan, crop/rotate/resize/compress with `sharp`, publish to `processed/`, and delete `raw/`
+   - `GET /api/media/url?key=...` — generate a temporary signed download URL (`attachment`)
+   - `DELETE /api/media?key=...` — delete a stored object from MinIO
+
+### Endpoint Sequence Diagrams
+
+#### 1. `POST /api/media/presign` (+ Direct Upload to MinIO)
+
+```mermaid
+sequenceDiagram
+    actor Client as Browser / Client
+    participant Ctrl as MediaController
+    participant Svc as MediaService
+    participant Store as StorageService
+    participant MinIO as MinIO (cinema-media)
+
+    Client->>Ctrl: POST /api/media/presign (purpose, contentType, fileSizeBytes)
+    Ctrl->>Svc: createPresignedUpload(dto)
+    Svc->>Svc: Validate MIME type & max size via MEDIA_PRESETS
+    alt Invalid type or size
+        Svc-->>Client: 400 Bad Request
+    else Valid request
+        Svc->>Svc: Generate key "raw/{purpose}/{uuid}.{ext}"
+        Svc->>Store: createPresignedPutUrl(bucket, key, contentType, 300s)
+        Store-->>Svc: Signed PUT URL (MINIO_PUBLIC_ENDPOINT)
+        Svc-->>Client: 201 Created { objectKey, uploadUrl, expiresInSeconds }
+        Client->>MinIO: PUT uploadUrl (raw file bytes directly to MinIO)
+        MinIO-->>Client: 200 OK
+    end
+```
+
+#### 2. `POST /api/media/process` (Security Scan + Image Editing)
+
+```mermaid
+sequenceDiagram
+    actor Client as Browser / Client
+    participant Ctrl as MediaController
+    participant Svc as MediaService
+    participant Store as StorageService
+    participant MinIO as MinIO (cinema-media)
+    participant AV as ClamAV (clamd:3310)
+    participant Sharp as MediaProcessorService (sharp)
+
+    Client->>Ctrl: POST /api/media/process (rawObjectKey, purpose, edits)
+    Ctrl->>Svc: processUploadedMedia(dto)
+    Svc->>Svc: assertSafeObjectKey(rawObjectKey, "raw/")
+    Svc->>Store: headObject(bucket, rawObjectKey)
+    Store->>MinIO: HEAD object
+    MinIO-->>Store: contentLength, contentType (or 404 Not Found)
+    Svc->>Store: getObjectBuffer(bucket, rawObjectKey)
+    Store->>MinIO: GET raw object bytes
+    MinIO-->>Svc: rawBuffer
+    Svc->>Svc: assertValidMagicBytes(rawBuffer, allowedMimeTypes)
+    Svc->>AV: zINSTREAM scanBuffer(rawBuffer)
+    alt Infected file
+        AV-->>Svc: FOUND
+        Svc-->>Client: 400 Bad Request ("failed antivirus scan")
+    else Clean file (OK)
+        AV-->>Svc: OK
+        alt Purpose is TRAILER
+            Svc->>Store: putObjectBuffer("processed/trailer/{uuid}.{ext}")
+            Svc->>Store: deleteObject(rawObjectKey)
+            Svc-->>Client: 201 Created { objectKey, publicUrl, format, sizeBytes }
+        else Purpose is Image (AVATAR / POSTER / BANNER / THUMBNAIL)
+            Svc->>Sharp: processImage(rawBuffer, purpose, edits)
+            Sharp->>Sharp: Auto-orient -> Crop -> Rotate -> Resize -> Circle mask (AVATAR) -> Compress
+            Sharp-->>Svc: editedBuffer + width, height, sizeBytes
+            Svc->>Store: putObjectBuffer("processed/{purpose}/{uuid}.{format}", inline, nosniff)
+            Svc->>Store: deleteObject(rawObjectKey)
+            Svc-->>Client: 201 Created { objectKey, publicUrl, format, width, height, sizeBytes }
+        end
+    end
+```
+
+#### 3. `GET /api/media/url?key=...`
+
+```mermaid
+sequenceDiagram
+    actor Client as Browser / Client
+    participant Ctrl as MediaController
+    participant Svc as MediaService
+    participant Store as StorageService
+    participant MinIO as MinIO (cinema-media)
+
+    Client->>Ctrl: GET /api/media/url?key={objectKey}
+    Ctrl->>Svc: getSignedDownloadUrl(objectKey)
+    Svc->>Svc: assertSafeObjectKey(objectKey)
+    Svc->>Store: headObject(bucket, objectKey)
+    Store->>MinIO: HEAD object
+    MinIO-->>Store: Exists (or 404 Not Found)
+    Svc->>Store: createPresignedGetUrl(bucket, objectKey, 300s, "attachment")
+    Store-->>Svc: Signed GET URL
+    Svc-->>Client: 200 OK { objectKey, url, expiresInSeconds }
+```
+
+#### 4. `DELETE /api/media?key=...`
+
+```mermaid
+sequenceDiagram
+    actor Client as Browser / Client
+    participant Ctrl as MediaController
+    participant Svc as MediaService
+    participant Store as StorageService
+    participant MinIO as MinIO (cinema-media)
+
+    Client->>Ctrl: DELETE /api/media?key={objectKey}
+    Ctrl->>Svc: deleteMedia(objectKey)
+    Svc->>Svc: assertSafeObjectKey(objectKey)
+    Svc->>Store: deleteObject(bucket, objectKey)
+    Store->>MinIO: DELETE object
+    MinIO-->>Store: 204 No Content
+    Svc-->>Client: 200 OK { deleted: true, objectKey }
+```
+
+#### 5. `GET /api/health`
+
+```mermaid
+sequenceDiagram
+    actor Client as Browser / Monitor
+    participant Health as HealthController
+    participant Prisma as PrismaService
+
+    Client->>Health: GET /api/health
+    Health->>Prisma: isReady()
+    Prisma-->>Health: boolean
+    Health-->>Client: 200 OK { status: "ok", service: "cinema-api", databaseReady, timestamp }
+```
 
 ---
 
@@ -102,7 +251,7 @@ Update `.env` with strong passwords and secrets (at least 24+ characters for pas
 docker compose run --rm --no-deps tools pnpm install
 ```
 
-> **Note:** `node_modules` on your host machine will remain empty because packages are stored inside the `cinema_node_modules` Docker volume. For full editor autocomplete, open the project using **Dev Containers** (`.devcontainer/devcontainer.json`).
+> **Note:** Running `pnpm install --frozen-lockfile --ignore-scripts` locally populates `node_modules` for VS Code autocomplete, while `.dockerignore` excludes it from Docker builds and containers use their own Linux `cinema_node_modules` Docker volume.
 
 ### 3. Start the Stack
 

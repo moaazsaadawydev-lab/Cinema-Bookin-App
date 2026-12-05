@@ -2,6 +2,7 @@ export enum MediaPurpose {
   AVATAR = 'AVATAR',
   POSTER = 'POSTER',
   BANNER = 'BANNER',
+  THUMBNAIL = 'THUMBNAIL',
   TRAILER = 'TRAILER',
 }
 
@@ -48,5 +49,14 @@ export interface ProcessMediaRequest {
 export interface ProcessMediaResponse {
   objectKey: string;
   publicUrl: string;
-  format: MediaOutputFormat;
+  format: string;
+  width?: number;
+  height?: number;
+  sizeBytes: number;
+}
+
+export interface SignedMediaUrlResponse {
+  objectKey: string;
+  url: string;
+  expiresInSeconds: number;
 }

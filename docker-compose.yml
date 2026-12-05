@@ -65,6 +65,20 @@ services:
       timeout: 5s
       retries: 10
 
+  clamav:
+    image: clamav/clamav:stable
+    container_name: cinema_clamav
+    expose:
+      - "3310"
+    volumes:
+      - cinema_clamav_data:/var/lib/clamav
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/clamdcheck.sh"]
+      interval: 30s
+      timeout: 10s
+      retries: 10
+      start_period: 120s
+
   tools:
     build:
       context: .
@@ -109,6 +123,8 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+      clamav:
+        condition: service_started
 
   worker:
     build:
@@ -135,6 +151,8 @@ services:
         condition: service_healthy
       minio:
         condition: service_healthy
+      clamav:
+        condition: service_started
 
   web:
     build:
@@ -167,3 +185,4 @@ volumes:
   cinema_pnpm_store:
   cinema_nx_cache:
   cinema_web_next:
+  cinema_clamav_data:

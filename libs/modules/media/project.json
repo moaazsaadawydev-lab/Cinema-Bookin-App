@@ -16,6 +16,13 @@
       "options": {
         "command": "tsc -p libs/modules/media/tsconfig.lib.json --noEmit"
       }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "outputs": ["{workspaceRoot}/coverage/libs/modules/media"],
+      "options": {
+        "command": "NODE_OPTIONS=--experimental-vm-modules jest --config libs/modules/media/jest.config.cjs"
+      }
     }
   }
 }
