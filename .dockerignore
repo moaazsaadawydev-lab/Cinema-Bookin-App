@@ -1,0 +1,12 @@
+node_modules/
+.nx/
+dist/
+coverage/
+tmp/
+out-tsc/
+**/.next/
+.git/
+.env
+.env.*
+!.env.example
+*.log
