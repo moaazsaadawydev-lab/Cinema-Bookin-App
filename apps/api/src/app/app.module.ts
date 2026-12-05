@@ -13,6 +13,7 @@ import { ReservationsModule } from '@cinema/module-reservations';
 import { PaymentsModule } from '@cinema/module-payments';
 import { TicketingModule } from '@cinema/module-ticketing';
 import { NotificationsModule } from '@cinema/module-notifications';
+import { MediaModule } from '@cinema/module-media';
 import { HealthController } from './health.controller';
 
 @Module({
@@ -33,6 +34,7 @@ import { HealthController } from './health.controller';
     PaymentsModule,
     TicketingModule,
     NotificationsModule,
+    MediaModule,
   ],
   controllers: [HealthController],
 })

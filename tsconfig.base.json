@@ -32,7 +32,8 @@
       "@cinema/module-reservations": ["libs/modules/reservations/src/index.ts"],
       "@cinema/module-payments": ["libs/modules/payments/src/index.ts"],
       "@cinema/module-ticketing": ["libs/modules/ticketing/src/index.ts"],
-      "@cinema/module-notifications": ["libs/modules/notifications/src/index.ts"]
+      "@cinema/module-notifications": ["libs/modules/notifications/src/index.ts"],
+      "@cinema/module-media": ["libs/modules/media/src/index.ts"]
     }
   },
   "exclude": ["node_modules", "tmp", "dist"]

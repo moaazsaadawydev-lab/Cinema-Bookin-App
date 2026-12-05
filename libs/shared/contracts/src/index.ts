@@ -5,3 +5,4 @@ export * from './lib/showtime.contract';
 export * from './lib/reservation.contract';
 export * from './lib/payment.contract';
 export * from './lib/ticket.contract';
+export * from './lib/media.contract';
