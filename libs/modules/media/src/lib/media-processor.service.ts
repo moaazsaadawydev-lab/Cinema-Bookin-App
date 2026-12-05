@@ -54,10 +54,7 @@ export class MediaProcessorService {
       throw new BadRequestException(`Unable to decode image: ${message}`);
     }
 
-    let pipeline = sharp(orientedBuffer, {
-      limitInputPixels: MAX_INPUT_PIXELS,
-      failOn: 'error',
-    });
+    let workingBuffer = orientedBuffer;
 
     if (options?.crop) {
       const { left, top, width, height } = options.crop;
@@ -73,8 +70,19 @@ export class MediaProcessorService {
           `Crop area (${left},${top},${width}x${height}) exceeds image bounds (${orientedInfo.width}x${orientedInfo.height})`,
         );
       }
-      pipeline = pipeline.extract({ left, top, width, height });
+      // Run extract in its own pass so sharp does not reorder rotate() before extract().
+      workingBuffer = await sharp(workingBuffer, {
+        limitInputPixels: MAX_INPUT_PIXELS,
+        failOn: 'error',
+      })
+        .extract({ left, top, width, height })
+        .toBuffer();
     }
+
+    let pipeline = sharp(workingBuffer, {
+      limitInputPixels: MAX_INPUT_PIXELS,
+      failOn: 'error',
+    });
 
     if (options?.rotate) {
       pipeline = pipeline.rotate(options.rotate);

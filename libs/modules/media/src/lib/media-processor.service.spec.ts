@@ -51,6 +51,17 @@ describe('MediaProcessorService', () => {
     expect(banner.height).toBe(MediaHeight.BANNER);
   });
 
+  it('crops before rotating so wide crops do not fail with extract_area', async () => {
+    const raw = await createTestPng(800, 400);
+    const result = await processor.processImage(raw, MediaPurpose.AVATAR, {
+      crop: { left: 100, top: 50, width: 600, height: 300 },
+      rotate: 90,
+    });
+
+    expect(result.width).toBe(MediaWidth.AVATAR);
+    expect(result.height).toBe(MediaHeight.AVATAR);
+  });
+
   it('rejects out-of-bounds crop coordinates', async () => {
     const raw = await createTestPng(500, 500);
     await expect(
