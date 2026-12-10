@@ -19,13 +19,20 @@ services:
   redis:
     image: redis:7-alpine
     container_name: cinema_redis
-    command: ["redis-server", "--appendonly", "yes"]
+    environment:
+      REDIS_USER: ${REDIS_USER:-cinema}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set in .env}
+    command:
+      - sh
+      - -c
+      - |
+        exec redis-server --appendonly yes --user default off --user "$${REDIS_USER}" on ">$$REDIS_PASSWORD" "~*" "&*" "+@all"
     ports:
       - "127.0.0.1:${REDIS_HOST_PORT:-6380}:6379"
     volumes:
       - cinema_redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli --user \"$$REDIS_USER\" ping | grep -q PONG"]
       interval: 5s
       timeout: 5s
       retries: 10

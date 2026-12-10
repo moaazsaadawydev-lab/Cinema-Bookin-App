@@ -233,6 +233,59 @@ sequenceDiagram
 
 ---
 
+## Notifications & Transactional Outbox Flow (Planned — Under Review)
+
+This diagram illustrates the full end-to-end flow using **PostgreSQL Outbox**, **`apps/worker`**, **RabbitMQ**, **NotificationsService**, **Nodemailer / Mailpit**, and **Socket.IO In-App Alerts**:
+
+```mermaid
+sequenceDiagram
+    actor Client as Browser / Client
+    participant API as Caller Module (e.g. Auth / Booking in apps/api)
+    participant PG as PostgreSQL (users + outbox_events)
+    participant Relay as apps/worker (OutboxRelayJob Cron)
+    participant RMQ as RabbitMQ (cinema.events / notifications.dispatch)
+    participant Consumer as apps/worker (NotificationConsumerJob)
+    participant Notif as NotificationsService
+    participant Mail as Nodemailer -> Mailpit / SMTP
+    participant WS as Socket.IO (In-App Alerts)
+
+    Note over Client,PG: 1. Atomic Write (Same DB Transaction)
+    Client->>API: POST /api/auth/register (or Booking Confirmed)
+    API->>PG: BEGIN TRANSACTION
+    API->>PG: INSERT User (or Booking)
+    API->>PG: INSERT outbox_events (type: "notification.dispatch", payload, isPublished: false)
+    API->>PG: COMMIT
+    API-->>Client: 201 Created (fast response, does not wait for email)
+
+    Note over PG,RMQ: 2. Continuous Outbox Polling (Worker Cron)
+    loop Every few seconds
+        Relay->>PG: SELECT unpublished outbox_events (isPublished = false, FOR UPDATE SKIP LOCKED)
+        PG-->>Relay: Pending events
+        Relay->>RMQ: Publish durable message to "cinema.events" (routingKey: "notification.dispatch")
+        RMQ-->>Relay: Broker confirmed
+        Relay->>PG: UPDATE outbox_events SET isPublished = true, publishedAt = NOW()
+    end
+
+    Note over RMQ,WS: 3. Consume & Deliver by Message Purpose
+    RMQ->>Consumer: Deliver message from "notifications.dispatch"
+    Consumer->>Notif: processNotification(payload)
+    Notif->>Notif: Resolve channels from NOTIFICATION_CHANNELS_BY_TYPE[payload.type]
+    alt Channel includes EMAIL
+        Notif->>Mail: Render HTML template & send email (SMTP)
+        Mail-->>Notif: Email accepted (visible in Mailpit http://localhost:8025)
+    end
+    alt Channel includes IN_APP
+        Notif->>WS: Emit "notification.new" to room "user:{userId}:notifications"
+    end
+    alt Delivery succeeded
+        Consumer->>RMQ: ACK message
+    else Delivery failed
+        Consumer->>RMQ: NACK (requeue=false) -> routed to Dead Letter Queue (cinema.dlq)
+    end
+```
+
+---
+
 ## Getting Started (Docker & WSL)
 
 All packages and services run inside Docker containers so your host machine stays clean.
