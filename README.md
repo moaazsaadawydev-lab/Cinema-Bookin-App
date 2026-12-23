@@ -78,8 +78,8 @@ Cinema/
 
 - **Part 1 (Done):** Nx monorepo structure, Docker dev/prod setup, NestJS `api` & `worker` skeletons, Next.js App Router structure, shared contracts & UI, and ESLint module boundaries.
 - **Part 1.5 — Media Service (Done):** MinIO `StorageService` (dual-client presigned URLs, safe download headers), `sharp` image editing (crop, rotate, circular `400×400` avatar mask, WebP/JPEG compression), standard presets enum (`media-presets.enum.ts`), magic-byte checks, pixel-bomb limits, and ClamAV antivirus container.
-- **Part 2 (Next):** Connect PostgreSQL (Prisma schema + anti-double-booking unique index), Redis, and RabbitMQ.
-- **Part 3:** Auth & RBAC (`CUSTOMER`, `STAFF`, `ADMIN`), Movie Catalog, Cinemas/Halls seat layout builder, and Showtimes.
+- **Part 2 — Notifications & Transactional Outbox (Done):** PostgreSQL + Prisma 7 (`outbox_events` table), RabbitMQ (`amqplib` + DLQ), `OutboxRelayJob` cron, `NotificationConsumerJob`, Handlebars (`.hbs`) email templates, Nodemailer + Mailpit (`http://localhost:8025`), and Socket.IO in-app alerts.
+- **Part 3 (Next):** User / Auth Service (`Register`, `Login`, email verification via Notifications, profile avatars via Media, JWT & RBAC).
 - **Part 4:** Concurrency-safe seat holds (10-minute timer), live Socket.IO seat map, and Sandbox checkout.
 - **Part 5:** RabbitMQ Transactional Outbox, QR ticket generation to MinIO, and Staff QR check-in.
 - **Part 6:** Full Next.js frontend integration and end-to-end testing.
@@ -233,9 +233,9 @@ sequenceDiagram
 
 ---
 
-## Notifications & Transactional Outbox Flow (Planned — Under Review)
+## Notifications & Transactional Outbox Flow
 
-This diagram illustrates the full end-to-end flow using **PostgreSQL Outbox**, **`apps/worker`**, **RabbitMQ**, **NotificationsService**, **Nodemailer / Mailpit**, and **Socket.IO In-App Alerts**:
+This diagram illustrates the implemented end-to-end flow using **PostgreSQL Outbox**, **`apps/worker`**, **RabbitMQ**, **NotificationsService (Handlebars `.hbs`)**, **Nodemailer / Mailpit**, and **Socket.IO In-App Alerts**:
 
 ```mermaid
 sequenceDiagram
@@ -321,6 +321,7 @@ docker compose up -d
 | **Swagger API Docs** | `http://localhost:3001/docs` |
 | **RabbitMQ Management** | `http://localhost:15673` |
 | **MinIO Console** | `http://localhost:9011` |
+| **Mailpit Email Inbox** | `http://localhost:8025` |
 
 ---
 

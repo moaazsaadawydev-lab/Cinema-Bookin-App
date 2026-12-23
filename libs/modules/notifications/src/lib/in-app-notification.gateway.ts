@@ -1,0 +1,47 @@
+import {
+  ConnectedSocket,
+  MessageBody,
+  SubscribeMessage,
+  WebSocketGateway,
+  WebSocketServer,
+} from '@nestjs/websockets';
+import {
+  InAppNotificationEvent,
+  NOTIFICATION_SOCKET_EVENTS,
+  userNotificationRoom,
+} from '@cinema/contracts';
+import { Server, Socket } from 'socket.io';
+
+@WebSocketGateway({
+  cors: { origin: '*' },
+})
+export class InAppNotificationGateway {
+  @WebSocketServer()
+  server!: Server;
+
+  @SubscribeMessage(NOTIFICATION_SOCKET_EVENTS.JOIN_USER_NOTIFICATIONS)
+  handleJoin(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: { userId: string },
+  ): { joined: string } {
+    const room = userNotificationRoom(payload.userId);
+    client.join(room);
+    return { joined: room };
+  }
+
+  @SubscribeMessage(NOTIFICATION_SOCKET_EVENTS.LEAVE_USER_NOTIFICATIONS)
+  handleLeave(
+    @ConnectedSocket() client: Socket,
+    @MessageBody() payload: { userId: string },
+  ): { left: string } {
+    const room = userNotificationRoom(payload.userId);
+    client.leave(room);
+    return { left: room };
+  }
+
+  emitToUser(userId: string, event: InAppNotificationEvent): void {
+    this.server
+      ?.to(userNotificationRoom(userId))
+      .emit(NOTIFICATION_SOCKET_EVENTS.NOTIFICATION_NEW, event);
+  }
+}

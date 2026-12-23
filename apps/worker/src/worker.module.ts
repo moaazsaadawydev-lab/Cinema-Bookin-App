@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { ScheduleModule } from '@nestjs/schedule';
 import { validateBackendEnv } from '@cinema/config';
 import { DatabaseModule } from '@cinema/database';
 import { CacheModule } from '@cinema/cache';
@@ -18,6 +19,7 @@ import { TicketConsumerJob } from './jobs/ticket-consumer.job';
       isGlobal: true,
       validate: validateBackendEnv,
     }),
+    ScheduleModule.forRoot(),
     DatabaseModule,
     CacheModule,
     MessagingModule,

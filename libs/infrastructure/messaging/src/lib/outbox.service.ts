@@ -1,10 +1,63 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { PrismaService } from '@cinema/database';
+import { Prisma } from '@prisma/client';
+import { RabbitMqService } from './rabbitmq.service';
 
 @Injectable()
 export class OutboxService {
-  async enqueue(eventType: string, payload: Record<string, unknown>): Promise<void> {
-    void eventType;
-    void payload;
-    // Part 5 persists OutboxEvent inside PostgreSQL transactions here.
+  private readonly logger = new Logger(OutboxService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly rabbitMq: RabbitMqService,
+  ) {}
+
+  async enqueue(
+    eventType: string,
+    payload: Record<string, unknown>,
+    tx?: Prisma.TransactionClient,
+  ): Promise<string> {
+    const client = tx ?? this.prisma;
+    const record = await client.outboxEvent.create({
+      data: {
+        eventType,
+        payload: payload as Prisma.InputJsonValue,
+        isPublished: false,
+      },
+    });
+    return record.id;
+  }
+
+  async publishPendingBatch(limit = 50): Promise<number> {
+    if (!this.prisma.isReady()) {
+      return 0;
+    }
+
+    const pending = await this.prisma.outboxEvent.findMany({
+      where: { isPublished: false },
+      orderBy: { createdAt: 'asc' },
+      take: limit,
+    });
+
+    let publishedCount = 0;
+    for (const event of pending) {
+      try {
+        await this.rabbitMq.publish(event.eventType, event.payload);
+        await this.prisma.outboxEvent.update({
+          where: { id: event.id },
+          data: {
+            isPublished: true,
+            publishedAt: new Date(),
+          },
+        });
+        publishedCount += 1;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.warn(`Failed publishing outbox event ${event.id}: ${message}`);
+        break;
+      }
+    }
+
+    return publishedCount;
   }
 }

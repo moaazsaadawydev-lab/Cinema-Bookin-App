@@ -7,3 +7,4 @@ export * from './lib/payment.contract';
 export * from './lib/ticket.contract';
 export * from './lib/media.contract';
 export * from './lib/media-presets.enum';
+export * from './lib/notification.contract';
