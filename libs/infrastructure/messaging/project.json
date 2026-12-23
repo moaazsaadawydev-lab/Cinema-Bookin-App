@@ -14,6 +14,13 @@
       "options": {
         "command": "tsc -p libs/infrastructure/messaging/tsconfig.lib.json --noEmit"
       }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "outputs": ["{workspaceRoot}/coverage/libs/infrastructure/messaging"],
+      "options": {
+        "command": "NODE_OPTIONS=--experimental-vm-modules jest --config libs/infrastructure/messaging/jest.config.cjs"
+      }
     }
   }
 }

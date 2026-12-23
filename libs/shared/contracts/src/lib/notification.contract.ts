@@ -31,11 +31,22 @@ export interface SendNotificationPayload {
 }
 
 export interface InAppNotificationEvent {
+  id: string;
+  userId: string;
   type: NotificationType;
   title: string;
   message: string;
   data: Record<string, string | number | boolean>;
+  isRead: boolean;
+  readAt: string | null;
   createdAt: string;
+}
+
+export type NotificationDto = InAppNotificationEvent;
+
+export interface NotificationListResponse {
+  items: NotificationDto[];
+  unreadCount: number;
 }
 
 export const NOTIFICATION_SOCKET_EVENTS = {

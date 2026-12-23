@@ -1,6 +1,16 @@
-import { Body, Controller, ForbiddenException, Post } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  ForbiddenException,
+  Get,
+  Param,
+  Patch,
+  Post,
+  Query,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { SendTestNotificationDto } from './dto/send-test-notification.dto';
 import { NotificationsService } from './notifications.service';
 
@@ -19,5 +29,31 @@ export class NotificationsController {
       throw new ForbiddenException('Test notifications are disabled in production');
     }
     return this.notificationsService.enqueue(body);
+  }
+
+  @Get()
+  @ApiOperation({ summary: 'List latest notifications and unread count for a user' })
+  @ApiQuery({ name: 'userId', required: true })
+  listForUser(@Query('userId') userId?: string) {
+    if (!userId) {
+      throw new BadRequestException('"userId" query parameter is required');
+    }
+    return this.notificationsService.listForUser(userId);
+  }
+
+  @Patch('read-all')
+  @ApiOperation({ summary: 'Mark all notifications for a user as read' })
+  @ApiQuery({ name: 'userId', required: true })
+  markAllAsRead(@Query('userId') userId?: string) {
+    if (!userId) {
+      throw new BadRequestException('"userId" query parameter is required');
+    }
+    return this.notificationsService.markAllAsRead(userId);
+  }
+
+  @Patch(':id/read')
+  @ApiOperation({ summary: 'Mark a single notification as read' })
+  markAsRead(@Param('id') id: string) {
+    return this.notificationsService.markAsRead(id);
   }
 }

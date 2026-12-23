@@ -19,6 +19,10 @@ export class NotificationConsumerJob implements OnModuleInit {
         async (payload) => {
           await this.notificationsService.processNotification(payload);
         },
+        {
+          retryQueue: RABBITMQ_TOPOLOGY.queues.notificationsDispatchRetry,
+          maxRetries: RABBITMQ_TOPOLOGY.maxRetries,
+        },
       );
       this.logger.log(
         `Notification consumer listening on queue "${RABBITMQ_TOPOLOGY.queues.notificationsDispatch}"`,

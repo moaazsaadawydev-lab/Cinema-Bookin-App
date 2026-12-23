@@ -5,6 +5,7 @@ import {
   WebSocketGateway,
   WebSocketServer,
 } from '@nestjs/websockets';
+import { RedisSocketEmitterService } from '@cinema/cache';
 import {
   InAppNotificationEvent,
   NOTIFICATION_SOCKET_EVENTS,
@@ -18,6 +19,8 @@ import { Server, Socket } from 'socket.io';
 export class InAppNotificationGateway {
   @WebSocketServer()
   server!: Server;
+
+  constructor(private readonly redisEmitter: RedisSocketEmitterService) {}
 
   @SubscribeMessage(NOTIFICATION_SOCKET_EVENTS.JOIN_USER_NOTIFICATIONS)
   handleJoin(
@@ -40,8 +43,14 @@ export class InAppNotificationGateway {
   }
 
   emitToUser(userId: string, event: InAppNotificationEvent): void {
-    this.server
-      ?.to(userNotificationRoom(userId))
-      .emit(NOTIFICATION_SOCKET_EVENTS.NOTIFICATION_NEW, event);
+    const room = userNotificationRoom(userId);
+    const emittedViaRedis = this.redisEmitter.emitToRoom(
+      room,
+      NOTIFICATION_SOCKET_EVENTS.NOTIFICATION_NEW,
+      event,
+    );
+    if (!emittedViaRedis) {
+      this.server?.to(room).emit(NOTIFICATION_SOCKET_EVENTS.NOTIFICATION_NEW, event);
+    }
   }
 }

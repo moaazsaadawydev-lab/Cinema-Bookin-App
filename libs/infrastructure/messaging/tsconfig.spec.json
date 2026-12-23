@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "../../../dist/out-tsc",
+    "allowJs": true,
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "types": ["jest", "node"]
+  },
+  "include": ["jest.config.cjs", "src/**/*.spec.ts", "src/**/*.test.ts", "src/**/*.d.ts"]
+}

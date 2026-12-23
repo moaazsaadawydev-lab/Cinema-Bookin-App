@@ -3,6 +3,12 @@ import { PrismaService } from '@cinema/database';
 import { Prisma } from '@prisma/client';
 import { RabbitMqService } from './rabbitmq.service';
 
+interface LockedOutboxRow {
+  id: string;
+  eventType: string;
+  payload: unknown;
+}
+
 @Injectable()
 export class OutboxService {
   private readonly logger = new Logger(OutboxService.name);
@@ -33,31 +39,36 @@ export class OutboxService {
       return 0;
     }
 
-    const pending = await this.prisma.outboxEvent.findMany({
-      where: { isPublished: false },
-      orderBy: { createdAt: 'asc' },
-      take: limit,
-    });
+    return this.prisma.$transaction(async (tx) => {
+      const pending = await tx.$queryRaw<LockedOutboxRow[]>`
+        SELECT id, "eventType", payload
+        FROM outbox_events
+        WHERE "isPublished" = false
+        ORDER BY "createdAt" ASC
+        LIMIT ${limit}
+        FOR UPDATE SKIP LOCKED
+      `;
 
-    let publishedCount = 0;
-    for (const event of pending) {
-      try {
-        await this.rabbitMq.publish(event.eventType, event.payload);
-        await this.prisma.outboxEvent.update({
-          where: { id: event.id },
-          data: {
-            isPublished: true,
-            publishedAt: new Date(),
-          },
-        });
-        publishedCount += 1;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        this.logger.warn(`Failed publishing outbox event ${event.id}: ${message}`);
-        break;
+      let publishedCount = 0;
+      for (const event of pending) {
+        try {
+          await this.rabbitMq.publish(event.eventType, event.payload);
+          await tx.outboxEvent.update({
+            where: { id: event.id },
+            data: {
+              isPublished: true,
+              publishedAt: new Date(),
+            },
+          });
+          publishedCount += 1;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          this.logger.warn(`Failed publishing outbox event ${event.id}: ${message}`);
+          break;
+        }
       }
-    }
 
-    return publishedCount;
+      return publishedCount;
+    });
   }
 }

@@ -19,4 +19,5 @@ ENV NODE_ENV=production
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist/apps/worker ./dist/apps/worker
+COPY --from=builder /app/libs/modules/notifications/src/lib/templates ./libs/modules/notifications/src/lib/templates
 CMD ["node", "dist/apps/worker/main.js"]

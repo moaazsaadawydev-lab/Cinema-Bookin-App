@@ -3,6 +3,15 @@ import { ConfigService } from '@nestjs/config';
 import amqp, { Channel, ChannelModel, ConsumeMessage } from 'amqplib';
 import { RABBITMQ_TOPOLOGY } from './topology';
 
+export interface ConsumeOptions {
+  retryQueue?: string;
+  maxRetries?: number;
+}
+
+export function shouldRetryMessage(retryCount: number, maxRetries: number): boolean {
+  return retryCount < maxRetries;
+}
+
 @Injectable()
 export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
   private readonly logger = new Logger(RabbitMqService.name);
@@ -48,9 +57,15 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  async consume<T>(queue: string, handler: (payload: T) => Promise<void>): Promise<void> {
+  async consume<T>(
+    queue: string,
+    handler: (payload: T) => Promise<void>,
+    options?: ConsumeOptions,
+  ): Promise<void> {
     const ch = await this.ensureConnected();
     await ch.prefetch(10);
+
+    const maxRetries = options?.maxRetries ?? RABBITMQ_TOPOLOGY.maxRetries;
 
     await ch.consume(queue, async (msg: ConsumeMessage | null) => {
       if (!msg) return;
@@ -60,7 +75,28 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
         ch.ack(msg);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        this.logger.error(`Failed processing message on "${queue}": ${message}`);
+        const currentRetries = Number(msg.properties.headers?.['x-retry-count'] ?? 0);
+
+        if (options?.retryQueue && shouldRetryMessage(currentRetries, maxRetries)) {
+          const nextRetry = currentRetries + 1;
+          this.logger.warn(
+            `Message on "${queue}" failed (${message}); scheduling retry ${nextRetry}/${maxRetries}`,
+          );
+          ch.sendToQueue(options.retryQueue, msg.content, {
+            persistent: true,
+            contentType: 'application/json',
+            headers: {
+              ...(msg.properties.headers ?? {}),
+              'x-retry-count': nextRetry,
+            },
+          });
+          ch.ack(msg);
+          return;
+        }
+
+        this.logger.error(
+          `Message on "${queue}" permanently failed after ${currentRetries} retr(ies): ${message}`,
+        );
         ch.nack(msg, false, false);
       }
     });
@@ -106,5 +142,12 @@ export class RabbitMqService implements OnModuleInit, OnModuleDestroy {
       RABBITMQ_TOPOLOGY.exchange,
       RABBITMQ_TOPOLOGY.routingKeys.notificationDispatch,
     );
+
+    await ch.assertQueue(RABBITMQ_TOPOLOGY.queues.notificationsDispatchRetry, {
+      durable: true,
+      messageTtl: RABBITMQ_TOPOLOGY.retryTtlMs,
+      deadLetterExchange: RABBITMQ_TOPOLOGY.exchange,
+      deadLetterRoutingKey: RABBITMQ_TOPOLOGY.routingKeys.notificationDispatch,
+    });
   }
 }

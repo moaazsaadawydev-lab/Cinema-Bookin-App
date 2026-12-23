@@ -17,3 +17,18 @@ model OutboxEvent {
   @@index([isPublished, createdAt], name: "idx_outbox_unpublished")
   @@map("outbox_events")
 }
+
+model Notification {
+  id        String    @id @default(uuid())
+  userId    String
+  type      String
+  title     String
+  message   String
+  data      Json
+  isRead    Boolean   @default(false)
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, isRead, createdAt], name: "idx_notifications_user_read")
+  @@map("notifications")
+}

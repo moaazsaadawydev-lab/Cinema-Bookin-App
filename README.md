@@ -78,7 +78,7 @@ Cinema/
 
 - **Part 1 (Done):** Nx monorepo structure, Docker dev/prod setup, NestJS `api` & `worker` skeletons, Next.js App Router structure, shared contracts & UI, and ESLint module boundaries.
 - **Part 1.5 — Media Service (Done):** MinIO `StorageService` (dual-client presigned URLs, safe download headers), `sharp` image editing (crop, rotate, circular `400×400` avatar mask, WebP/JPEG compression), standard presets enum (`media-presets.enum.ts`), magic-byte checks, pixel-bomb limits, and ClamAV antivirus container.
-- **Part 2 — Notifications & Transactional Outbox (Done):** PostgreSQL + Prisma 7 (`outbox_events` table), RabbitMQ (`amqplib` + DLQ), `OutboxRelayJob` cron, `NotificationConsumerJob`, Handlebars (`.hbs`) email templates, Nodemailer + Mailpit (`http://localhost:8025`), and Socket.IO in-app alerts.
+- **Part 2 — Notifications & Transactional Outbox (Done, Production-Hardened):** PostgreSQL + Prisma 7 (`outbox_events` with `FOR UPDATE SKIP LOCKED` + persistent `notifications` table), Redis ACL (`ioredis`, `@socket.io/redis-adapter`, `@socket.io/redis-emitter` for `worker` → `Redis` → `api` → browser delivery), RabbitMQ (`amqplib`, 5s delay retry queue up to 3 attempts + DLQ `cinema.dlq`), `OutboxRelayJob` cron, `NotificationConsumerJob`, Handlebars (`.hbs`) email templates bundled in production Docker images, Nodemailer + Mailpit (`http://localhost:8025`), and REST endpoints (`GET /api/notifications`, `PATCH /api/notifications/:id/read`, `PATCH /api/notifications/read-all`).
 - **Part 3 (Next):** User / Auth Service (`Register`, `Login`, email verification via Notifications, profile avatars via Media, JWT & RBAC).
 - **Part 4:** Concurrency-safe seat holds (10-minute timer), live Socket.IO seat map, and Sandbox checkout.
 - **Part 5:** RabbitMQ Transactional Outbox, QR ticket generation to MinIO, and Staff QR check-in.
@@ -235,53 +235,99 @@ sequenceDiagram
 
 ## Notifications & Transactional Outbox Flow
 
-This diagram illustrates the implemented end-to-end flow using **PostgreSQL Outbox**, **`apps/worker`**, **RabbitMQ**, **NotificationsService (Handlebars `.hbs`)**, **Nodemailer / Mailpit**, and **Socket.IO In-App Alerts**:
+### Production-Readiness Upgrades
+1. **Cross-Process Live In-App Alerts (`worker` → `Redis` → `api` → Browser):** `apps/api` uses `@socket.io/redis-adapter` and `apps/worker` uses `@socket.io/redis-emitter` (both authenticated via Redis ACL `REDIS_USER` / `REDIS_PASSWORD` under key `cinema-socketio`) so alerts consumed by `apps/worker` reach browsers connected to `apps/api`.
+2. **Persistent Offline Notifications (`notifications` table):** In-app notifications are saved in PostgreSQL (`isRead`, `readAt`, `createdAt`) before emitting, so offline users see missed alerts when they return.
+3. **Automatic Retries Before Dead Letter Queue:** Failed RabbitMQ deliveries are republished to `notifications.dispatch.retry` (5-second TTL, dead-lettered back to `cinema.events`) up to **3 times** (`x-retry-count`) before being routed to `cinema.dlq`.
+4. **Multi-Worker Safe Outbox Relay:** `OutboxService.publishPendingBatch()` uses a PostgreSQL transaction with `SELECT ... FOR UPDATE SKIP LOCKED` so multiple worker instances never publish duplicate events.
+5. **Production Docker `.hbs` Templates:** Both `docker/worker.Dockerfile` and `docker/api.Dockerfile` copy `libs/modules/notifications/src/lib/templates` into the runner stage.
+
+### Notifications REST Endpoints (`/api/notifications`)
+- `POST /api/notifications/test` — enqueue a test notification into `outbox_events` (disabled in `production`).
+- `GET /api/notifications?userId=...` — fetch the latest 50 notifications and `unreadCount` for a user.
+- `PATCH /api/notifications/:id/read` — mark a single notification as read.
+- `PATCH /api/notifications/read-all?userId=...` — mark all unread notifications for a user as read.
+
+### 1. End-to-End Outbox, Retry/DLQ, Email & Cross-Process In-App Flow
 
 ```mermaid
 sequenceDiagram
     actor Client as Browser / Client
-    participant API as Caller Module (e.g. Auth / Booking in apps/api)
-    participant PG as PostgreSQL (users + outbox_events)
+    participant API as apps/api (Auth / Booking / Socket.IO + Redis Adapter)
+    participant PG as PostgreSQL (outbox_events + notifications)
     participant Relay as apps/worker (OutboxRelayJob Cron)
-    participant RMQ as RabbitMQ (cinema.events / notifications.dispatch)
+    participant RMQ as RabbitMQ (cinema.events / dispatch)
+    participant Retry as RabbitMQ (notifications.dispatch.retry, 5s TTL)
+    participant DLQ as RabbitMQ (cinema.dlq)
     participant Consumer as apps/worker (NotificationConsumerJob)
     participant Notif as NotificationsService
     participant Mail as Nodemailer -> Mailpit / SMTP
-    participant WS as Socket.IO (In-App Alerts)
+    participant Redis as Redis Pub/Sub (@socket.io/redis-emitter)
 
     Note over Client,PG: 1. Atomic Write (Same DB Transaction)
-    Client->>API: POST /api/auth/register (or Booking Confirmed)
-    API->>PG: BEGIN TRANSACTION
-    API->>PG: INSERT User (or Booking)
-    API->>PG: INSERT outbox_events (type: "notification.dispatch", payload, isPublished: false)
-    API->>PG: COMMIT
-    API-->>Client: 201 Created (fast response, does not wait for email)
+    Client->>API: POST /api/auth/register (or /api/notifications/test)
+    API->>PG: BEGIN -> INSERT Entity + outbox_events (isPublished = false) -> COMMIT
+    API-->>Client: 201 Created (fast response, does not wait for delivery)
 
-    Note over PG,RMQ: 2. Continuous Outbox Polling (Worker Cron)
-    loop Every few seconds
-        Relay->>PG: SELECT unpublished outbox_events (isPublished = false, FOR UPDATE SKIP LOCKED)
-        PG-->>Relay: Pending events
-        Relay->>RMQ: Publish durable message to "cinema.events" (routingKey: "notification.dispatch")
-        RMQ-->>Relay: Broker confirmed
-        Relay->>PG: UPDATE outbox_events SET isPublished = true, publishedAt = NOW()
+    Note over PG,RMQ: 2. Multi-Worker Safe Outbox Polling (Every 3s)
+    loop Every 3 seconds
+        Relay->>PG: BEGIN -> SELECT ... WHERE isPublished = false FOR UPDATE SKIP LOCKED
+        PG-->>Relay: Locked pending events
+        Relay->>RMQ: Publish durable message ("notification.dispatch")
+        Relay->>PG: UPDATE outbox_events SET isPublished = true, publishedAt = NOW() -> COMMIT
     end
 
-    Note over RMQ,WS: 3. Consume & Deliver by Message Purpose
-    RMQ->>Consumer: Deliver message from "notifications.dispatch"
+    Note over RMQ,Redis: 3. Consume, Persist, Deliver & Retry/DLQ
+    RMQ->>Consumer: Deliver from "notifications.dispatch"
     Consumer->>Notif: processNotification(payload)
     Notif->>Notif: Resolve channels from NOTIFICATION_CHANNELS_BY_TYPE[payload.type]
     alt Channel includes EMAIL
-        Notif->>Mail: Render HTML template & send email (SMTP)
-        Mail-->>Notif: Email accepted (visible in Mailpit http://localhost:8025)
+        Notif->>Mail: Render .hbs template & send email (SMTP)
+        Mail-->>Notif: Accepted (Mailpit UI http://localhost:8025)
     end
     alt Channel includes IN_APP
-        Notif->>WS: Emit "notification.new" to room "user:{userId}:notifications"
+        Notif->>PG: INSERT INTO notifications (userId, type, title, message, data, isRead = false)
+        PG-->>Notif: Saved Notification row (id, createdAt)
+        Notif->>Redis: Emitter.to("user:{userId}:notifications").emit("notification.new", saved)
+        Redis->>API: Forward event via @socket.io/redis-adapter
+        API-->>Client: Live WebSocket event "notification.new"
     end
     alt Delivery succeeded
         Consumer->>RMQ: ACK message
-    else Delivery failed
-        Consumer->>RMQ: NACK (requeue=false) -> routed to Dead Letter Queue (cinema.dlq)
+    else Delivery failed & x-retry-count < 3
+        Consumer->>Retry: Send to retry queue (x-retry-count + 1) & ACK original
+        Note over Retry,RMQ: After 5s TTL expires, RabbitMQ routes back to "notifications.dispatch"
+    else Delivery failed & x-retry-count >= 3
+        Consumer->>DLQ: NACK (requeue=false) -> dead-lettered to "cinema.dlq"
     end
+```
+
+### 2. Fetching & Marking Notifications Read (`GET /api/notifications`, `PATCH .../read`)
+
+```mermaid
+sequenceDiagram
+    actor Client as Browser / Client
+    participant Ctrl as NotificationsController (apps/api)
+    participant Svc as NotificationsService
+    participant PG as PostgreSQL (notifications)
+
+    Client->>Ctrl: GET /api/notifications?userId={userId}
+    Ctrl->>Svc: listForUser(userId)
+    Svc->>PG: SELECT latest 50 rows + COUNT(isRead = false)
+    PG-->>Svc: items[], unreadCount
+    Svc-->>Client: 200 OK { items, unreadCount }
+
+    Client->>Ctrl: PATCH /api/notifications/{id}/read
+    Ctrl->>Svc: markAsRead(id)
+    Svc->>PG: SELECT by id -> UPDATE isRead = true, readAt = NOW()
+    PG-->>Svc: Updated row (or 404 Not Found)
+    Svc-->>Client: 200 OK { id, isRead: true, readAt, ... }
+
+    Client->>Ctrl: PATCH /api/notifications/read-all?userId={userId}
+    Ctrl->>Svc: markAllAsRead(userId)
+    Svc->>PG: UPDATE notifications SET isRead = true, readAt = NOW() WHERE userId AND isRead = false
+    PG-->>Svc: updatedCount
+    Svc-->>Client: 200 OK { updatedCount }
 ```
 
 ---

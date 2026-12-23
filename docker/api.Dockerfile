@@ -19,5 +19,6 @@ ENV NODE_ENV=production
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/dist/apps/api ./dist/apps/api
+COPY --from=builder /app/libs/modules/notifications/src/lib/templates ./libs/modules/notifications/src/lib/templates
 EXPOSE 3001
 CMD ["node", "dist/apps/api/main.js"]
