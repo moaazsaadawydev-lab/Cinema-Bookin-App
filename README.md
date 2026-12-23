@@ -26,6 +26,67 @@ This project uses a **Modular Monolith** architecture:
 - **`libs/infrastructure/*`** — Shared technical adapters (`database`, `cache`, `messaging`, `storage`).
 - **`libs/shared/*`** — Pure TypeScript contracts, env validation, and UI components (`contracts`, `config`, `ui`).
 
+### High-Level System Design
+
+```mermaid
+flowchart TB
+    Browser["Customer / Staff / Admin Browser"] --> Web["Next.js Web (apps/web :3000)"]
+    Browser -->|"REST + Socket.IO"| API["NestJS API (apps/api :3001)"]
+    Browser -->|"Presigned PUT (raw) / GET (processed)"| MinIO[("MinIO S3 (:9010)")]
+
+    subgraph Core["Shared Backend Modules (libs/modules/*)"]
+        Media["media"]
+        Notif["notifications"]
+        Auth["auth (Part 3)"]
+        Catalog["catalog / venues / showtimes"]
+        Booking["reservations / payments / ticketing"]
+    end
+
+    API --> Core
+    Worker["NestJS Background Worker (apps/worker)"] --> Core
+
+    API -->|"Prisma 7 (pg adapter)"| PG[("PostgreSQL 16 (outbox_events, notifications)")]
+    API -->|"Cache + Socket.IO Redis Adapter"| Redis[("Redis 7 (ACL enabled)")]
+    API -->|"Magic bytes / S3 / AV"| MinIO
+    API -->|"zINSTREAM scan (:3310)"| ClamAV["ClamAV Antivirus"]
+
+    Worker -->|"FOR UPDATE SKIP LOCKED (every 3s)"| PG
+    Worker <-->|"Consume / Retry (5s TTL) / DLQ"| RMQ[("RabbitMQ 3")]
+    Worker -->|"Redis Socket.IO Emitter"| Redis
+    Worker -->|"Nodemailer SMTP (:1025)"| Mailpit["Mailpit (:8025) / Production SMTP"]
+```
+
+### Core Architectural Patterns
+
+| Pattern | How Cinema Uses It | Why It Matters |
+| :--- | :--- | :--- |
+| **Modular Monolith** | One NestJS codebase organized into strict domain libs (`libs/modules/*`), run as `api` + `worker` apps. | Avoids distributed-transaction headaches while keeping clean walls so hot modules can be extracted later. |
+| **Transactional Outbox** | Callers insert domain data + an `outbox_events` row (`isPublished = false`) inside the **same PostgreSQL transaction**. | Guarantees events are never lost even if RabbitMQ restarts or crashes right after a DB commit. |
+| **Multi-Worker Safe Relay** | `OutboxRelayJob` polls every 3s using `SELECT ... FOR UPDATE SKIP LOCKED`. | Multiple `worker` replicas can run safely without publishing duplicate emails or events. |
+| **Retry Queue + DLQ** | Failed RabbitMQ jobs move to `notifications.dispatch.retry` (5s TTL) up to 3 attempts before `cinema.dlq`. | Absorbs temporary SMTP/network glitches without dropping messages or blocking the main queue. |
+| **Cross-Process Real-Time** | `apps/api` uses `@socket.io/redis-adapter`; `apps/worker` uses `@socket.io/redis-emitter` (key `cinema-socketio`). | Background jobs processed in `worker` push live Socket.IO alerts to browsers connected to `api`. |
+| **Direct-to-Storage Uploads** | Browsers upload raw files straight to MinIO via 5-minute presigned PUT URLs; server scans, edits, and moves to `processed/`. | Keeps heavy file traffic off the API server while blocking malicious raw uploads from becoming public. |
+| **Seat Concurrency (Planned Part 4)** | PostgreSQL partial unique index on `(showtime_id, seat_id)` where status is `HELD`/`CONFIRMED` + Redis caching. | Makes PostgreSQL the single source of truth so two users can never book the same seat twice. |
+
+### Database Schema Overview (Implemented)
+
+Managed with **Prisma 7** (`prisma.config.ts` + `@prisma/adapter-pg`, building connection URLs from `POSTGRES_*` variables when `DATABASE_URL` is omitted):
+
+| Table | Key Columns | Indexes | Purpose |
+| :--- | :--- | :--- | :--- |
+| **`outbox_events`** | `id` (UUID), `eventType`, `payload` (JSON), `isPublished`, `publishedAt`, `createdAt` | `idx_outbox_unpublished` (`isPublished`, `createdAt`) | Durable event queue written atomically with business data and relayed to RabbitMQ. |
+| **`notifications`** | `id` (UUID), `userId`, `type`, `title`, `message`, `data` (JSON), `isRead`, `readAt`, `createdAt` | `idx_notifications_user_read` (`userId`, `isRead`, `createdAt`) | Persistent in-app notification inbox so offline users never miss alerts. |
+
+### RabbitMQ Topology
+
+| Component | Name | Type / Settings | Purpose |
+| :--- | :--- | :--- | :--- |
+| **Main Exchange** | `cinema.events` | `topic` (durable) | Primary domain event exchange. |
+| **Dead-Letter Exchange** | `cinema.dlx` | `direct` (durable) | Routes permanently failed jobs to the DLQ. |
+| **Dead-Letter Queue** | `cinema.dlq` | durable | Stores messages that failed after `maxRetries` (`3`). |
+| **Dispatch Queue** | `notifications.dispatch` | durable, DLX → `cinema.dlq` | Consumed by `NotificationConsumerJob` (`prefetch: 10`). |
+| **Retry Delay Queue** | `notifications.dispatch.retry` | durable, TTL `5000ms`, DLX → `cinema.events` | Holds failed notification messages for 5s before re-delivery (`x-retry-count`). |
+
 ### Module Boundary Rules
 
 Enforced automatically by ESLint (`@nx/enforce-module-boundaries`):
@@ -242,11 +303,97 @@ sequenceDiagram
 4. **Multi-Worker Safe Outbox Relay:** `OutboxService.publishPendingBatch()` uses a PostgreSQL transaction with `SELECT ... FOR UPDATE SKIP LOCKED` so multiple worker instances never publish duplicate events.
 5. **Production Docker `.hbs` Templates:** Both `docker/worker.Dockerfile` and `docker/api.Dockerfile` copy `libs/modules/notifications/src/lib/templates` into the runner stage.
 
+### Notifications Channel Routing by Purpose (`notification.contract.ts`)
+
+| `NotificationType` | Channels | Email Template (`.hbs`) | Example Use |
+| :--- | :--- | :--- | :--- |
+| `EMAIL_VERIFICATION` | `EMAIL` | `email-verification.hbs` | 6-digit account verification code after registration |
+| `PASSWORD_RESET` | `EMAIL` | `password-reset.hbs` | Password reset code |
+| `SECURITY_ALERT` | `EMAIL` + `IN_APP` | `security-alert.hbs` | New device login or password change |
+| `BOOKING_CONFIRMED` | `EMAIL` + `IN_APP` | `booking-confirmed.hbs` | Ticket confirmation after checkout |
+| `SEAT_HOLD_EXPIRING` | `IN_APP` | — | Live warning before a 10-minute seat hold expires |
+
 ### Notifications REST Endpoints (`/api/notifications`)
-- `POST /api/notifications/test` — enqueue a test notification into `outbox_events` (disabled in `production`).
-- `GET /api/notifications?userId=...` — fetch the latest 50 notifications and `unreadCount` for a user.
-- `PATCH /api/notifications/:id/read` — mark a single notification as read.
-- `PATCH /api/notifications/read-all?userId=...` — mark all unread notifications for a user as read.
+
+> **Auth Transition Note:** Because the User / Auth service (Part 3) has not been implemented yet, `GET /api/notifications` and `PATCH /api/notifications/read-all` temporarily accept `?userId=...`. Once JWT authentication is added in Part 3, `userId` will be extracted **exclusively** from the verified `Authorization: Bearer <token>` header (`@CurrentUser()`) and ownership will be enforced on `PATCH /api/notifications/:id/read` to prevent IDOR attacks.
+
+| Method & Path | Query / Body | Description |
+| :--- | :--- | :--- |
+| `POST /api/notifications/test` | JSON body (`SendTestNotificationDto`) | Enqueues a test notification into `outbox_events` (returns `403` in `production`). |
+| `GET /api/notifications?userId=...` | Query: `userId` *(required until JWT)* | Returns the latest 50 notifications and total `unreadCount`. |
+| `PATCH /api/notifications/:id/read` | Param: `id` | Marks one notification as read (`isRead: true`, `readAt`). Returns `404` if not found. |
+| `PATCH /api/notifications/read-all?userId=...` | Query: `userId` *(required until JWT)* | Marks all unread notifications for the user as read and returns `{ updatedCount }`. |
+
+#### Example: `POST /api/notifications/test`
+
+```json
+// Request
+{
+  "type": "SECURITY_ALERT",
+  "userId": "user-123",
+  "email": "guest@cinema.local",
+  "data": {
+    "fullName": "Moaz",
+    "alertMessage": "New login detected from Chrome"
+  }
+}
+
+// Response (201 Created)
+{
+  "outboxEventId": "9d762f66-de76-42bf-8bbc-7e890dd04446"
+}
+```
+
+#### Example: `GET /api/notifications?userId=user-123`
+
+```json
+{
+  "items": [
+    {
+      "id": "eec6c41e-afe9-48ee-a7bb-56ef8e058fcb",
+      "userId": "user-123",
+      "type": "SECURITY_ALERT",
+      "title": "Security Alert",
+      "message": "New login detected from Chrome",
+      "data": {
+        "fullName": "Moaz",
+        "alertMessage": "New login detected from Chrome"
+      },
+      "isRead": false,
+      "readAt": null,
+      "createdAt": "2026-12-23T07:09:34.000Z"
+    }
+  ],
+  "unreadCount": 1
+}
+```
+
+#### Example: `PATCH /api/notifications/:id/read` & `PATCH /api/notifications/read-all`
+
+```json
+// PATCH /api/notifications/:id/read -> 200 OK
+{
+  "id": "eec6c41e-afe9-48ee-a7bb-56ef8e058fcb",
+  "userId": "user-123",
+  "type": "SECURITY_ALERT",
+  "title": "Security Alert",
+  "message": "New login detected from Chrome",
+  "isRead": true,
+  "readAt": "2026-12-23T07:10:02.000Z",
+  "createdAt": "2026-12-23T07:09:34.000Z"
+}
+
+// PATCH /api/notifications/read-all?userId=user-123 -> 200 OK
+{
+  "updatedCount": 1
+}
+```
+
+### Notifications Socket.IO Contract
+
+- **Room Helper:** `user:<userId>:notifications` (`userNotificationRoom(userId)`)
+- **Client → Server:** `join:user-notifications` (`{ userId }`), `leave:user-notifications` (`{ userId }`) *(will auto-join from verified JWT on connect in Part 3)*
+- **Server → Client:** `notification.new` (payload matches `NotificationDto` above)
 
 ### 1. End-to-End Outbox, Retry/DLQ, Email & Cross-Process In-App Flow
 
@@ -386,7 +533,36 @@ docker compose down
 
 ---
 
-## Security Notes
+## Security Strategy
 
-- In `docker-compose.yml` (development), database/cache/queue ports are bound to `127.0.0.1` only.
-- For production deployments, use `expose:` for internal services instead of publishing host `ports:`, disable Swagger `/docs`, restrict CORS origins, and run containers as a non-root user.
+### Implemented Protections (Active Today)
+
+| Area | Control | Details |
+| :--- | :--- | :--- |
+| **Media Upload Safety** | Magic-byte inspection | `media-security.util.ts` reads real binary headers (`JPEG`, `PNG`, `WebP`, `MP4`, `WebM`) instead of trusting client MIME headers. |
+| **Malware Protection** | ClamAV Antivirus (`clamd`) | Streams raw uploads via `zINSTREAM` to the internal `clamav:3310` container before processing or publishing. |
+| **Image DoS Protection** | Pixel-bomb limit & re-encoding | `sharp` enforces `limitInputPixels: 25_000_000`, strips EXIF/GPS metadata, and re-encodes outputs cleanly. |
+| **Object Storage Hygiene** | Private `raw/` + safe headers | Only `cinema-media/processed/*` allows public read; objects use random UUID keys, `assertSafeObjectKey()` blocks `../` traversal, and responses include `ContentDisposition` and `x-content-type-options: nosniff`. |
+| **Template Injection (XSS)** | Handlebars auto-escaping | `.hbs` templates escape all dynamic `{{...}}` values by default before rendering HTML emails. |
+| **Redis Authentication** | Redis ACLs | `default` user is disabled; all `ioredis`, adapter, and emitter connections authenticate with `REDIS_USER` + `REDIS_PASSWORD`. |
+| **Network Exposure (Dev)** | Loopback binding | `docker-compose.yml` binds `postgres`, `redis`, `rabbitmq`, `minio`, and `mailpit` ports to `127.0.0.1` only; `clamav` uses `expose:` only. |
+| **Input & Env Validation** | Zod + `class-validator` | `validateBackendEnv()` fails fast on bad config; global `ValidationPipe({ whitelist: true, transform: true })` strips unknown fields. |
+| **Test Endpoint Guard** | Environment check | `POST /api/notifications/test` returns `403 Forbidden` when `NODE_ENV=production`. |
+| **Secrets Hygiene** | `.env` excluded from Git & Docker | `.env` is listed in both `.gitignore` and `.dockerignore`; `.env.example` holds placeholders only. |
+
+### Planned Hardening (Auth Service & Production Deployment)
+
+- **JWT Authentication & IDOR Prevention (Part 3):**
+  - Enforce `JwtAuthGuard` (`Authorization: Bearer <accessToken>`) on `/api/notifications/*` and `/api/media/*`.
+  - Remove client-supplied `userId` from query/body parameters and derive it exclusively from the verified JWT payload (`@CurrentUser()`).
+  - Scope single-record mutations (`PATCH /api/notifications/:id/read`) by `{ id, userId: currentUser.id }`.
+  - Verify JWT on Socket.IO handshake and auto-join `user:<jwtUserId>:notifications` so users cannot subscribe to another user's alerts.
+  - Role-Based Access Control (`@Roles(ADMIN | STAFF | CUSTOMER)`) for movie/venue management, poster/banner/trailer uploads, and ticket QR check-in.
+- **Production Infrastructure Hardening:**
+  - Replace host `ports:` on internal services (`postgres`, `redis`, `rabbitmq`, `minio`, `clamav`) with Docker `expose:` behind a reverse proxy (HTTPS/TLS).
+  - Restrict HTTP & WebSocket CORS origins from `*` / `true` to the exact frontend domain.
+  - Disable Swagger `/docs` when `NODE_ENV === 'production'`.
+  - Run production Docker images as non-root (`USER node`) and pin `minio/minio` to a fixed release tag instead of `latest`.
+  - Enable Redis-backed sliding-window rate limiting in `RateLimitGuard` (`libs/infrastructure/cache`) for login, verification, presign, and seat-hold endpoints.
+  - Replace Mailpit with a production SMTP provider (e.g., Resend, SES, Brevo) via `SMTP_*` env vars.
+  - Replace remaining dev credentials (`RABBITMQ_PASSWORD`, `MINIO_ROOT_PASSWORD`) with strong random secrets per environment.
